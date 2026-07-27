@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Obfuszkáció – lépésről lépésre</title>
+<style>
+  :root {
+    --bg: #10131a;
+    --panel: #171b24;
+    --border: #262b38;
+    --text: #e4e7ee;
+    --dim: #7d8494;
+    --gold: #d9a441;
+    --teal: #4fb8a8;
+    --connector: #3a4256;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    padding: 24px 16px 60px;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 640px; margin: 0 auto; }
+  h1 {
+    font-size: 15px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+    font-weight: 500;
+    margin: 0 0 4px;
+  }
+  h1 span { color: var(--gold); }
+  .sub {
+    color: var(--dim);
+    font-size: 13px;
+    margin: 0 0 28px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 14px;
+    overflow: hidden;
+  }
+  .panel-label {
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--dim);
+    padding: 10px 14px 0;
+  }
+  pre {
+    margin: 0;
+    padding: 8px 14px 14px;
+    font-size: 13px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  mark {
+    background: transparent;
+    border-radius: 3px;
+    padding: 1px 3px;
+    font-weight: 600;
+  }
+  .mk-orig { color: var(--teal); background: rgba(79,184,168,0.12); }
+  .mk-obf  { color: var(--gold); background: rgba(217,164,65,0.14); }
+
+  .controls {
+    display: flex;
+    gap: 10px;
+    margin: 18px 0;
+  }
+  button {
+    font-family: inherit;
+    font-size: 13px;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 16px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.35; cursor: default; }
+  button.primary { border-color: var(--gold); color: var(--gold); }
+
+  .ledger-title {
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin: 28px 0 10px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 20px 1fr;
+    align-items: center;
+    font-size: 13px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border);
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  .row.show { opacity: 1; transform: translateY(0); }
+  .row .o { color: var(--teal); text-align: right; }
+  .row .arrow { color: var(--connector); text-align: center; }
+  .row .n { color: var(--gold); }
+
+  .note {
+    margin-top: 30px;
+    font-size: 12.5px;
+    color: var(--dim);
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Obfuszkáció <span>// élő példa</span></h1>
+  <p class="sub">Azonosító-átnevezés, egyenként. Semmi nem történik a háttérben — minden lépés egy sor a lenti táblázatban.</p>
+
+  <div class="panel">
+    <div class="panel-label">Eredeti</div>
+    <pre id="orig"></pre>
+  </div>
+
+  <div class="panel">
+    <div class="panel-label">Obfuszkált (eddig)</div>
+    <pre id="obf"></pre>
+  </div>
+
+  <div class="controls">
+    <button class="primary" id="nextBtn">Következő átnevezés →</button>
+    <button id="resetBtn">Vissza az elejére</button>
+  </div>
+
+  <div class="ledger-title">Lookup tábla (ez az egész "titok")</div>
+  <div id="ledger"></div>
+
+  <div class="note">
+    Ez a példa szándékosan naiv: sima szóhatár-alapú (\b...\b) cserét csinál, nem érti a kód szintaxisát.
+    Ezért működik jól erre a kis függvényre, de egy valódi obfuszkátor AST-alapú parsingot használna
+    (pl. hogy ne nevezzen át egy stringen belüli szót, vagy egy objektum property-jét). A lényeg,
+    amit mutatni akar: az egész "trükk" egyetlen táblázat — semmi több.
+  </div>
+</div>
+<script>
+  const {
+  Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell,
+  WidthType, ShadingType, BorderStyle, AlignmentType, Numbering,
+} = require("docx");
+const fs = require("fs");
+
+const MONO = "Consolas";
+
+function codeBlock(lines) {
+  return new Paragraph({
+    shading: { type: ShadingType.CLEAR, fill: "F1F1F1" },
+    border: {
+      top: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+      bottom: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+      left: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+      right: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+    },
+    spacing: { before: 120, after: 120 },
+    children: lines.flatMap((line, idx) => {
+      const run = new TextRun({ text: line || " ", font: MONO, size: 19 });
+      return idx === 0 ? [run] : [new TextRun({ text: line || " ", font: MONO, size: 19, break: 1 })];
+    }),
+  });
+}
+
+function p(text, opts = {}) {
+  return new Paragraph({
+    spacing: { after: 160 },
+    children: [new TextRun({ text, size: 22, ...opts })],
+  });
+}
+
+function h1(text) {
+  return new Paragraph({ text, heading: HeadingLevel.HEADING_1, spacing: { before: 320, after: 160 } });
+}
+
+function h2(text) {
+  return new Paragraph({ text, heading: HeadingLevel.HEADING_2, spacing: { before: 240, after: 120 } });
+}
+
+function bullet(text) {
+  return new Paragraph({
+    numbering: { reference: "bullet-list", level: 0 },
+    spacing: { after: 100 },
+    children: [new TextRun({ text, size: 22 })],
+  });
+}
+
+function mono(text) {
+  return new TextRun({ text, font: MONO, size: 21 });
+}
+
+function cell(text, opts = {}) {
+  return new TableCell({
+    width: { size: opts.width || 3000, type: WidthType.DXA },
+    shading: opts.header ? { type: ShadingType.CLEAR, fill: "2B2F3A" } : undefined,
+    margins: { top: 80, bottom: 80, left: 100, right: 100 },
+    children: [new Paragraph({
+      children: [new TextRun({
+        text, font: opts.mono ? MONO : undefined, size: 20,
+        bold: opts.header, color: opts.header ? "FFFFFF" : undefined,
+      })],
+    })],
+  });
+}
+
+function row(cells) {
+  return new TableRow({ children: cells });
+}
+
+const originalCode = [
+  "function calculateScore(items, comboStreak) {",
+  "  let total = 0;",
+  "  for (let i = 0; i < items.length; i++) {",
+  "    let item = items[i];",
+  "    let bonus = item.value;",
+  "    if (item.rare) {",
+  "      bonus = bonus * 2;",
+  "    }",
+  "    total = total + bonus;",
+  "  }",
+  "  let multiplier = getMultiplier(comboStreak);",
+  "  let finalScore = total * multiplier;",
+  "  return finalScore;",
+  "}",
+  "",
+  "function getMultiplier(streak) {",
+  "  if (streak >= 10) {",
+  "    return 3;",
+  "  } else if (streak >= 5) {",
+  "    return 2;",
+  "  }",
+  "  return 1;",
+  "}",
+];
+
+const finalCode = [
+  "function _0x1(_0x2, _0x3) {",
+  "  let _0x4 = 0;",
+  "  let _0xJ = (0x3 & 0x1) | 0x0;",
+  "  for (let _0x5 = 0; _0x5 < _0x2.length; _0x5++) {",
+  "    let _0x6 = _0x2[_0x5];",
+  "    let _0x7 = _0x6.value;",
+  "    if (_0x6.rare) {",
+  "      _0x7 = _0x7 * (0x4>>1);",
+  "    }",
+  "    _0x4 = _0x4 + _0x7;",
+  "  }",
+  "  if ((0x2>>0x1) === 0x1) {",
+  "    _0x4 = _0x4 + 0;",
+  "  }",
+  "  let _0x8 = _0xA(_0x3);",
+  "  _0x8 = _0x8 * 1;",
+  "  let _0x9 = _0x4 * _0x8;",
+  "  return _0x9;",
+  "}",
+  "",
+  "function _0xA(_0xB) {",
+  "  if (_0xB >= (0x5*0x2)) {",
+  "    return (0x9/0x3);",
+  "  } else if (_0xB >= (0xA>>1)) {",
+  "    return 2;",
+  "  }",
+  "  return (0x2-0x1);",
+  "}",
+];
+
+const renameRows = [
+  ["calculateScore", "_0x1"], ["items", "_0x2"], ["comboStreak", "_0x3"], ["total", "_0x4"],
+  ["i", "_0x5"], ["item", "_0x6"], ["bonus", "_0x7"], ["multiplier", "_0x8"],
+  ["finalScore", "_0x9"], ["getMultiplier", "_0xA"], ["streak", "_0xB"],
+];
+
+const encodeRows = [
+  ["2 (bonus * 2)", "(0x4>>1)", "4 >> 1 = 2"],
+  ["10 (streak >= 10)", "(0x5*0x2)", "5 × 2 = 10"],
+  ["5 (streak >= 5)", "(0xA>>1)", "10 >> 1 = 5"],
+  ["3 (return 3)", "(0x9/0x3)", "9 ÷ 3 = 3"],
+  ["1 (return 1)", "(0x2-0x1)", "2 − 1 = 1"],
+];
+
+const behaviorRows = [
+  ["0", "55", "55", "egyezik"],
+  ["2", "55", "55", "egyezik"],
+  ["5", "110", "110", "egyezik"],
+  ["9", "110", "110", "egyezik"],
+  ["10", "165", "165", "egyezik"],
+  ["15", "165", "165", "egyezik"],
+];
+
+const doc = new Document({
+  numbering: {
+    config: [{
+      reference: "bullet-list",
+      levels: [{ level: 0, format: "bullet", text: "•", alignment: AlignmentType.LEFT,
+        style: { paragraph: { indent: { left: 420, hanging: 260 } } } }],
+    }],
+  },
+  sections: [{
+    properties: { page: { size: { width: 11906, height: 16838 } } }, // A4
+    children: [
+      new Paragraph({ text: "Obfuszkáció — haladó példa", heading: HeadingLevel.TITLE, spacing: { after: 80 } }),
+      new Paragraph({
+        spacing: { after: 300 },
+        children: [new TextRun({ text: "Kísérő dokumentáció a obfuszkacio-halado.html interaktív demóhoz", italics: true, size: 22, color: "555555" })],
+      }),
+
+      h1("1. Áttekintés"),
+      p("A kapcsolódó interaktív oldal egy pontszámszámító függvényt alakít át lépésről lépésre, három obfuszkációs technika kombinálásával:"),
+      bullet("Azonosító-átnevezés — a változó- és függvényneveket rövid, jelentés nélküli tokenekre cseréli."),
+      bullet("Literál kódolás — a kódban szereplő számokat ekvivalens, de nem azonnal olvasható kifejezésekre cseréli."),
+      bullet("Holt kód beszúrása — olyan sorokat told be, amik nem változtatják meg a viselkedést, csak megnehezítik az olvasást."),
+      p("Összesen 19 lépés van (11 átnevezés + 5 kódolás + 3 holt kód beszúrás), mindegyik egyenként, egymás után kattintható végig."),
+
+      h1("2. A forráskód"),
+      p("A példa egy játékos pontszámát számolja ki egy tárgylista és egy \u201ccombo streak\u201d alapján: a ritka tárgyak duplán számítanak, a végösszeget pedig a streak hosszától függő szorzó növeli."),
+      codeBlock(originalCode),
+
+      h1("3. 1. technika — Azonosító-átnevezés"),
+      p("Minden érintett név egy \u201clookup táblában\u201d szerepel: a program szóhatár-alapú (regex \\b...\\b) cserét hajt végre minden előfordulásra. Ez garantálja, hogy pl. a price nem cserélődik ki egy finalPrice nevű változó belsejében, mert ott nincs szóhatár a két rész között."),
+      new Table({
+        width: { size: 8500, type: WidthType.DXA },
+        columnWidths: [4250, 4250],
+        rows: [
+          row([cell("Eredeti név", { header: true, width: 4250 }), cell("Obfuszkált token", { header: true, width: 4250 })]),
+          ...renameRows.map(([a, b]) => row([cell(a, { width: 4250, mono: true }), cell(b, { width: 4250, mono: true })])),
+        ],
+      }),
+      p(" "),
+      h2("Miért maradt ki az item.value és item.rare?"),
+      p("Ez a két mezőnév egy külső adatszerkezet (pl. egy API-válasz) része lenne éles esetben. Ha ezeket is átneveznénk, minden helyet frissíteni kellene, ahol ez az adat keletkezik vagy felhasználásra kerül — különben a kód eltörne. Ez tudatos döntés volt, nem hiányosság."),
+
+      h1("4. 2. technika — Literál kódolás"),
+      p("A kódban szereplő számokat egy velük egyenértékű, de nem azonnal kiolvasható aritmetikai kifejezésre cseréltem:"),
+      new Table({
+        width: { size: 9000, type: WidthType.DXA },
+        columnWidths: [3000, 2500, 3500],
+        rows: [
+          row([cell("Eredeti érték", { header: true, width: 3000 }), cell("Kódolt forma", { header: true, width: 2500 }), cell("Miért ugyanaz", { header: true, width: 3500 })]),
+          ...encodeRows.map(([a, b, c]) => row([cell(a, { width: 3000 }), cell(b, { width: 2500, mono: true }), cell(c, { width: 3500 })])),
+        ],
+      }),
+      p(" "),
+      p("Fontos korlát: ez a technika csak az első ránézésre nehezíti a megértést. Egy \u201cconstant folding\u201d lépés (ami a fordító- vagy elemzőprogramokban gyakori) egyszerűen kiértékeli az ilyen kifejezéseket, és visszakapja az eredeti számot. Önmagában tehát gyenge védelem — inkább egy réteg a többi technika mellett."),
+
+      h1("5. 3. technika — Holt kód beszúrása"),
+      bullet("Felesleges, sosem használt változó hozzáadása a függvény elején (_0xJ) — soha nem olvassuk ki, csak zajt kelt."),
+      bullet("Mindig igaz feltétel (ami egy kódolt kifejezéssel van elrejtve) egy valójában semmit nem változtató sor köré — a feltétel mindig teljesül, de ez nem látszik első ránézésre."),
+      bullet("Értéket nem változtató szorzás beszúrása (× 1) — szintaktikailag egy újabb művelet, szemantikailag semmi."),
+      p("Ennek a technikának is van korlátja: egy \u201cdead code elimination\u201d elemzés (ami statikusan megnézi, mely értékeket használjuk fel ténylegesen) ki tudja szűrni ezeket a sorokat. Emberi olvasónak viszont valóban időt vesz igénybe az, hogy minden sorról eldöntse: számít-e."),
+
+      h1("6. Miért reguláris kifejezés és string-csere, nem AST?"),
+      p("Ez a demó szándékosan egyszerű: reguláris kifejezésekkel és pontos string-cserékkel dolgozik, egy kicsi, előre ismert kódrészleten. Ennek előnye, hogy minden lépés teljesen átlátható és önállóan ellenőrizhető."),
+      p("Egy valódi obfuszkátor (pl. a javascript-obfuscator nevű npm csomag, vagy a Terser) ehelyett egy AST-t (Abstract Syntax Tree — a kód szintaxisfáját) épít fel, és azon a fán dolgozik, nem a nyers szövegen. Ennek előnyei:"),
+      bullet("Nem tud véletlenül egy stringen belüli szót vagy egy objektum property-jét átnevezni, mert a fa tudja, melyik csomópont micsoda."),
+      bullet("Kezeli a scope-ot: két különböző függvényben lévő, azonos nevű, de valójában különböző változót helyesen külön tud kezelni."),
+      bullet("Nem generál szintaktikailag hibás kódot, mert a fa mindig érvényes szerkezetet ír vissza szöveggé."),
+      p("A regex/string-csere alapú megközelítés kis, kontrollált, ismert forráson (mint ez a két demó) jól működik és tanulási célra kifejezetten hasznos — nagyobb, ismeretlen kódon viszont könnyen hibázik."),
+
+      h1("7. Korrektségi ellenőrzés"),
+      p("Miután a teljes 19 lépéses átalakítás lefutott, a végső kód a következő lett:"),
+      codeBlock(finalCode),
+      p("Egy Node.js szkripttel összehasonlítottam az eredeti és az obfuszkált függvény kimenetét több comboStreak értékre, azonos tárgylistával (egy közönséges, egy ritka és még egy közönséges tárgy):"),
+      new Table({
+        width: { size: 8000, type: WidthType.DXA },
+        columnWidths: [2000, 2000, 2000, 2000],
+        rows: [
+          row([cell("streak", { header: true, width: 2000 }), cell("eredeti eredmény", { header: true, width: 2000 }), cell("obfuszkált eredmény", { header: true, width: 2000 }), cell("státusz", { header: true, width: 2000 })]),
+          ...behaviorRows.map(([s, a, b, c]) => row([cell(s, { width: 2000, mono: true }), cell(a, { width: 2000, mono: true }), cell(b, { width: 2000, mono: true }), cell(c, { width: 2000 })])),
+        ],
+      }),
+      p(" "),
+      p("Mind a hat teszteset egyezett — az obfuszkált kód tehát pontosan ugyanazt csinálja, mint az eredeti, csak nehezebben olvasható."),
+
+      h1("8. Utóelemzés — az első verzió hibája"),
+      p("Az első (egyszerű) demóban a szóhatár-regex rosszul volt escapelve: a forráskódban négy backslash szerepelt (\\\\\\\\b) a szükséges kettő helyett (\\\\b). Futásidőben ez azt jelentette, hogy a program egy szó szerinti \u201c\\\u201d karaktert keresett a \u201cb\u201d betű előtt — ilyen viszont sosem szerepel valódi kódban, ezért a csere sosem talált egyezést."),
+      p("A gyakorlati következmény: az \u201cObfuszkált\u201d panel mindvégig az eredeti kódot mutatta, mert a currentCode változó ténylegesen sosem változott. A hibát a felhasználó vette észre, nem egy teszt — ez volt az apropója annak, hogy ehhez a bővített verzióhoz már előre, Node.js-ben leteszteltem a teljes lépéssorozatot, mielőtt bekerült volna az oldalba (lásd 7. fejezet)."),
+      p("A tanulság: egy string- vagy regex-alapú megoldás akkor is elromolhat egyetlen elgépelés miatt, ha a mögöttes logika helyes — ezért fontos mindig futtatható teszttel ellenőrizni az eredményt, nem csak \u201clogikailag helyesnek tűnőnek\u201d elfogadni a kódot."),
+    ],
+  }],
+});
+
+Packer.toBuffer(doc).then((buffer) => {
+  fs.writeFileSync("obfuszkacio-halado-dokumentacio.docx", buffer);
+  console.log("written");
+});
+</script>
+</body>
+</html>
